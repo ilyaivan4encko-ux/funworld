@@ -1,0 +1,628 @@
+<meta name='viewport' content='width=device-width, initial-scale=1'/><!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Dungeon — Mobile Web Prototype</title>
+<style>
+  html,body{height:100%; margin:0; background:#07111a; font-family:Inter, system-ui, Roboto, Arial; color:#e6eef8; -webkit-tap-highlight-color:transparent;}
+  #app{height:100vh; width:100vw; position:relative; overflow:hidden; display:flex; align-items:stretch;}
+  canvas{display:block;}
+
+  /* HUD */
+  .ui {position:absolute; left:0; right:0; top:0; bottom:0; pointer-events:none;}
+  .menu {position:absolute; left:0; right:0; top:0; bottom:0; display:flex; align-items:center; justify-content:center; pointer-events:auto;}
+  .panel {background:rgba(6,10,14,0.6); border-radius:14px; padding:18px; text-align:center; box-shadow:0 8px 24px rgba(0,0,0,0.6); width:90%; max-width:420px;}
+  .title {font-size:28px; font-weight:700; letter-spacing:1px; color:#ffd9a3; margin-bottom:12px;}
+  .btn {display:inline-block; background:linear-gradient(180deg,#6b4c2e,#3d2b20); color:#fff; padding:14px 22px; font-weight:700; border-radius:10px; font-size:18px; box-shadow:0 6px 18px rgba(0,0,0,0.5); border:2px solid rgba(255,255,255,0.03); pointer-events:auto; margin:8px;}
+  .small {color:#9fb0c0; font-size:13px; margin-top:8px;}
+  .top-left {position:absolute; left:12px; top:12px; pointer-events:auto;}
+  .save-btn {background:rgba(255,255,255,0.04); padding:8px 10px; border-radius:8px; color:#9fb0c0; font-size:13px; border:1px solid rgba(255,255,255,0.02);}
+  /* Battle UI */
+  .battle-ui {position:absolute; left:0; right:0; bottom:12px; display:flex; justify-content:center; gap:12px; pointer-events:auto;}
+  .action {background:linear-gradient(180deg,#5a8,#2a6); color:#082; padding:14px 18px; border-radius:12px; font-weight:700; font-size:18px; min-width:110px; text-align:center; box-shadow:0 6px 18px rgba(0,0,0,0.5);}
+  .action.secondary {background:linear-gradient(180deg,#8ab,#3a7); color:#042;}
+  .hud-top {position:absolute; left:12px; right:12px; top:12px; display:flex; justify-content:space-between; pointer-events:auto;}
+  .card {background:rgba(0,0,0,0.35); padding:8px 12px; border-radius:10px; color:#dfeff8; font-weight:600; font-size:14px;}
+  .log {position:absolute; left:12px; bottom:120px; max-width:48%; background:rgba(0,0,0,0.28); padding:10px; border-radius:10px; font-size:13px; color:#cfe7ff; pointer-events:none; overflow:auto; max-height:28vh;}
+  @media (max-width:480px){
+    .panel{padding:14px;}
+    .title{font-size:22px;}
+    .btn{padding:12px 16px; font-size:16px;}
+    .action{min-width:88px; padding:12px 14px;}
+    .log{max-width:80%;}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Three.js canvas will be attached here -->
+  <div id="three-root"></div>
+
+  <!-- UI overlay -->
+  <div class="ui">
+
+    <!-- Top HUD -->
+    <div class="hud-top">
+      <div class="card" id="floorInfo">Ярус: 1 / Комната: 1</div>
+      <div class="card top-left"><button id="saveBtn" class="save-btn">Сохранить</button></div>
+    </div>
+
+    <!-- Menu (initial) -->
+    <div id="mainMenu" class="menu">
+      <div class="panel">
+        <div class="title">DUNGEON — Прототип</div>
+        <div style="margin:12px 0;">
+          <button id="playBtn" class="btn">PLAY</button>
+          <button id="loadBtn" class="btn" style="background:linear-gradient(180deg,#455a67,#263238);">LOAD</button>
+        </div>
+        <div class="small">Версия прототипа — мобильная демо-сцена</div>
+      </div>
+    </div>
+
+    <!-- Battle UI (hidden initially) -->
+    <div id="battleUI" class="battle-ui" style="display:none;">
+      <div id="attackBtn" class="action">АТАКА</div>
+      <div id="skillBtn" class="action secondary">НАВЫК</div>
+    </div>
+
+    <!-- Interaction Log -->
+    <div id="log" class="log" style="display:none;"></div>
+
+  </div>
+</div>
+
+<!-- Three.js (r148 CDN) -->
+<script src="https://unpkg.com/three@0.148.0/build/three.min.js"></script>
+<script src="https://unpkg.com/three@0.148.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+/*
+  Mobile web 3D menu + simple dungeon prototype
+  - Three.js scene for menu (3D doors) + game scene (rooms)
+  - Mobile touch controls only (no joystick)
+  - Player doesn't control movement; only taps / battle buttons
+  - Save/load using localStorage
+*/
+
+/* --------------------- Utilities --------------------- */
+function randInt(a,b){ return Math.floor(Math.random()*(b-a+1))+a; }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+function log(msg){
+  const el = document.getElementById('log');
+  el.style.display = 'block';
+  el.innerHTML = `<div style="margin-bottom:6px">${new Date().toLocaleTimeString()} — ${msg}</div>` + el.innerHTML;
+}
+
+/* --------------------- Core state --------------------- */
+const State = {
+  floor: 1,
+  room: 1,
+  maxFloor: 27,
+  roomsPerFloor: 10,
+  currentRoom: null,
+  inBattle: false,
+  player: {
+    hp: 40, maxHp:40, strength:6, accuracy:80, crit:10, evasion:5, gold:0
+  },
+  enemy: null,
+  seed: Math.floor(Math.random()*1e9)
+};
+
+/* --------------------- Save / Load --------------------- */
+function saveProgress(){
+  const data = {
+    floor: State.floor,
+    room: State.room,
+    player: State.player,
+    seed: State.seed
+  };
+  localStorage.setItem('dungeon_proto_save', JSON.stringify(data));
+  log('Прогресс сохранён');
+}
+function loadProgress(){
+  const raw = localStorage.getItem('dungeon_proto_save');
+  if (!raw) { log('Сохранений не найдено'); return false; }
+  try {
+    const obj = JSON.parse(raw);
+    State.floor = obj.floor || 1;
+    State.room = obj.room || 1;
+    State.player = obj.player || State.player;
+    State.seed = obj.seed || State.seed;
+    updateHUD();
+    log('Сохранение загружено');
+    return true;
+  } catch(e){ log('Ошибка загрузки'); return false; }
+}
+document.getElementById('saveBtn').addEventListener('click', saveProgress);
+document.getElementById('loadBtn').addEventListener('click', ()=>{ loadProgress(); });
+
+/* --------------------- Three.js setup --------------------- */
+let renderer, scene, camera, menuScene, gameScene;
+let clock = new THREE.Clock();
+
+const root = document.getElementById('three-root');
+initThree();
+function initThree(){
+  renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  root.appendChild(renderer.domElement);
+
+  // Menu scene (doors)
+  menuScene = new THREE.Scene();
+  menuScene.background = new THREE.Color(0x07131b);
+
+  camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 2000);
+  camera.position.set(0,2.2,6);
+
+  // Light for menu
+  const amb = new THREE.AmbientLight(0xffffff, 0.25);
+  menuScene.add(amb);
+  const dir = new THREE.DirectionalLight(0xfff0d0, 0.9);
+  dir.position.set(5,10,3);
+  menuScene.add(dir);
+
+  // build simple door arch from boxes
+  buildMenuDoor();
+
+  // Game scene (rooms)
+  gameScene = new THREE.Scene();
+  gameScene.background = new THREE.Color(0x051018);
+
+  // another camera for game (same camera will be moved)
+  // attach resize
+  window.addEventListener('resize', onResize);
+  animate();
+}
+
+/* --------------------- Menu door model (primitive) --------------------- */
+let leftDoor, rightDoor;
+function buildMenuDoor(){
+  // floor plane
+  const geomFloor = new THREE.PlaneGeometry(20, 12);
+  const matFloor = new THREE.MeshStandardMaterial({color:0x2b221b});
+  const floor = new THREE.Mesh(geomFloor, matFloor);
+  floor.rotation.x = -Math.PI/2;
+  floor.position.y = -0.5;
+  menuScene.add(floor);
+
+  // arch blocks
+  const archGeo = new THREE.BoxGeometry(6.2,6.2,0.8);
+  const archMat = new THREE.MeshStandardMaterial({color:0x3c3a36});
+  const arch = new THREE.Mesh(archGeo, archMat);
+  arch.position.set(0,1.8,0);
+  menuScene.add(arch);
+
+  // left and right door
+  const doorGeo = new THREE.BoxGeometry(2.6,4.6,0.2);
+  const doorMat = new THREE.MeshStandardMaterial({color:0x2c1f18});
+  leftDoor = new THREE.Mesh(doorGeo, doorMat);
+  rightDoor = new THREE.Mesh(doorGeo, doorMat);
+  leftDoor.position.set(-1.3,0.85,0.41);
+  rightDoor.position.set(1.3,0.85,0.41);
+  // pivot groups for rotation when opening
+  const leftPivot = new THREE.Group();
+  leftPivot.position.set(-2.6,0.85,0.41);
+  leftPivot.add(leftDoor);
+  const rightPivot = new THREE.Group();
+  rightPivot.position.set(2.6,0.85,0.41);
+  rightPivot.add(rightDoor);
+  menuScene.add(leftPivot, rightPivot);
+
+  // chain (simple torus)
+  for(let i=0;i<3;i++){
+    const tor = new THREE.TorusGeometry(0.5 - i*0.06, 0.06, 8, 24);
+    const torM = new THREE.MeshStandardMaterial({color:0x5a4b42});
+    const torMesh = new THREE.Mesh(tor, torM);
+    torMesh.rotation.x = Math.PI/2;
+    torMesh.position.set(0,0.6 + i*0.06,0.45);
+    menuScene.add(torMesh);
+  }
+
+  // torches
+  const torchGeo = new THREE.CylinderGeometry(0.06,0.06,0.5,8);
+  const torchMat = new THREE.MeshStandardMaterial({color:0x5a3e2a});
+  const t1 = new THREE.Mesh(torchGeo, torchMat); t1.position.set(-3.6,0.6,0.2);
+  const t2 = t1.clone(); t2.position.set(3.6,0.6,0.2);
+  menuScene.add(t1,t2);
+
+  // flicker light
+  const lightL = new THREE.PointLight(0xffb86b, 1.2, 8);
+  lightL.position.set(-3.6,1.0,0.7);
+  const lightR = lightL.clone();
+  lightR.position.set(3.6,1.0,0.7);
+  menuScene.add(lightL, lightR);
+
+  // store pivots for animation
+  menuScene.userData.leftPivot = leftPivot;
+  menuScene.userData.rightPivot = rightPivot;
+  menuScene.userData.torchL = lightL;
+  menuScene.userData.torchR = lightR;
+}
+
+/* --------------------- Menu animation (open doors + camera fly in) --------------------- */
+let opening = false;
+function openDoorsAndStartGame(){
+  if (opening) return;
+  opening = true;
+  document.getElementById('mainMenu').style.display = 'none';
+  // animate over time
+  const duration = 1.6;
+  let t0 = performance.now()/1000;
+  // store initial camera pos
+  const camStart = camera.position.clone();
+  const camEnd = new THREE.Vector3(0,1.8,0.6); // inside
+  const leftPivot = menuScene.userData.leftPivot;
+  const rightPivot = menuScene.userData.rightPivot;
+  function step(){
+    const t = clamp((performance.now()/1000 - t0)/duration, 0, 1);
+    // open doors by rotating pivots
+    leftPivot.rotation.y = -Math.PI/2 * t; // swing left outwards
+    rightPivot.rotation.y = Math.PI/2 * t; // swing right outwards
+    // camera lerp
+    camera.position.lerpVectors(camStart, camEnd, t);
+    camera.lookAt(0,1,0);
+    // small torch flicker
+    menuScene.userData.torchL.intensity = 1.0 + Math.sin((performance.now()/1000)*15)*0.25;
+    menuScene.userData.torchR.intensity = 1.0 + Math.cos((performance.now()/1000)*12)*0.25;
+    if (t < 1) requestAnimationFrame(step);
+    else {
+      // switch to game scene
+      initGameScene();
+    }
+  }
+  step();
+}
+
+/* play button */
+document.getElementById('playBtn').addEventListener('click', ()=>{ openDoorsAndStartGame(); });
+
+/* --------------------- Game scene: rooms / content generation --------------------- */
+let roomGroup;
+function initGameScene(){
+  // switch camera and scene references to gameScene
+  // prepare game scene once
+  buildGameRoom(); // creates roomGroup and first content
+  updateHUD();
+  animateGameMode();
+}
+
+/* build basic room and spawn content */
+function buildGameRoom(){
+  // clear previous scene
+  gameScene.clear();
+  roomGroup = new THREE.Group();
+  gameScene.add(roomGroup);
+
+  // lights
+  const amb = new THREE.AmbientLight(0xffffff, 0.18);
+  gameScene.add(amb);
+  const pl = new THREE.PointLight(0xfff2d8, 0.9, 12);
+  pl.position.set(0,4,3);
+  gameScene.add(pl);
+
+  // floor
+  const floorMat = new THREE.MeshStandardMaterial({color:0x3c3026});
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(8,8), floorMat);
+  floor.rotation.x = -Math.PI/2;
+  floor.position.y = -0.5;
+  roomGroup.add(floor);
+
+  // walls (simple cubes)
+  const wallMat = new THREE.MeshStandardMaterial({color:0x2f2a25});
+  const left = new THREE.Mesh(new THREE.BoxGeometry(0.2,3,8), wallMat);
+  left.position.set(-4.1,1.0,0);
+  const right = left.clone(); right.position.set(4.1,1.0,0);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(8.4,3,0.2), wallMat); back.position.set(0,1.0,-4.1);
+  roomGroup.add(left,right,back);
+
+  // camera for gameplay
+  camera.position.set(0,1.6,4);
+  camera.lookAt(0,1,0);
+
+  // generate content for current room
+  generateRoomContent();
+}
+
+/* generate content by simple randomness */
+function generateRoomContent(){
+  // clear previous entities
+  if (!roomGroup) return;
+  roomGroup.traverse(obj => {
+    if (obj.userData && obj.userData.entity) {
+      if (obj.parent) obj.parent.remove(obj);
+    }
+  });
+
+  // decide content: enemy / chest / trader / empty
+  const roll = Math.random();
+  const seedRoll = (State.floor*100 + State.room + State.seed) % 100;
+  let type = 'empty';
+  if (roll < 0.45) type = 'enemy';
+  else if (roll < 0.65) type = 'chest';
+  else if (roll < 0.78) type = 'trader';
+  else type = 'empty';
+
+  State.currentRoom = { type };
+
+  if (type === 'enemy'){
+    spawnEnemy();
+    State.inBattle = true;
+    showBattleUI(true);
+    log('Появился враг! Бой начался.');
+  } else if (type === 'chest'){
+    spawnChest();
+    State.inBattle = false;
+    showBattleUI(false);
+    log('В комнате стоит сундук. Тапни по сундуку, чтобы подойти и открыть.');
+  } else if (type === 'trader'){
+    spawnTrader();
+    showBattleUI(false);
+    log('В комнате странствующий торговец.');
+  } else {
+    showBattleUI(false);
+    log('Комната пуста.');
+  }
+
+  updateHUD();
+}
+
+/* spawn enemy primitive */
+function spawnEnemy(){
+  const geom = new THREE.BoxGeometry(0.9,1.2,0.9);
+  const mat = new THREE.MeshStandardMaterial({color:0x8f2e2e});
+  const enemy = new THREE.Mesh(geom, mat);
+  enemy.position.set(0,0.1,-0.6);
+  enemy.userData.entity = true;
+  enemy.userData.type = 'goblin';
+  enemy.userData.hp = 18 + Math.floor(State.floor*1.5);
+  enemy.userData.evasion = 5 + Math.floor(State.floor*0.7);
+  roomGroup.add(enemy);
+  State.enemy = enemy;
+}
+
+/* spawn chest primitive (interactable) */
+function spawnChest(){
+  const geom = new THREE.BoxGeometry(0.8,0.5,0.6);
+  const mat = new THREE.MeshStandardMaterial({color:0x8b6b2f});
+  const chest = new THREE.Mesh(geom, mat);
+  chest.position.set(0,0.15,-0.6);
+  chest.userData.entity = true;
+  chest.userData.type = 'chest';
+  chest.userData.opened = false;
+  roomGroup.add(chest);
+}
+
+/* spawn trader primitive */
+function spawnTrader(){
+  const geom = new THREE.CylinderGeometry(0.5,0.5,1.2,12);
+  const mat = new THREE.MeshStandardMaterial({color:0x2a704a});
+  const trader = new THREE.Mesh(geom, mat);
+  trader.position.set(0,0.6,-0.6);
+  trader.userData.entity = true;
+  trader.userData.type = 'trader';
+  roomGroup.add(trader);
+}
+
+/* --------------------- Interaction (touch) --------------------- */
+renderer.domElement.addEventListener('touchstart', onTouchStart, {passive:false});
+renderer.domElement.addEventListener('mousedown', (e)=>onTouchStart(e)); // desktop test
+
+function onTouchStart(ev){
+  ev.preventDefault();
+  let touch;
+  if (ev.touches) touch = ev.touches[0];
+  else touch = ev;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const x = ((touch.clientX - rect.left) / rect.width) * 2 - 1;
+  const y = -((touch.clientY - rect.top) / rect.height) * 2 + 1;
+  const pointer = new THREE.Vector2(x,y);
+  // raycast into gameScene when in game mode
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(pointer, camera);
+  const intersects = raycaster.intersectObjects(roomGroup.children, true);
+
+  if (intersects.length > 0){
+    const obj = intersects[0].object;
+    if (!obj.userData || !obj.userData.entity) {
+      log('Ничего интересного там нет.');
+      return;
+    }
+    handleInteract(obj);
+  } else {
+    log('Вы тапнули по пустому пространству.');
+  }
+}
+
+function handleInteract(obj){
+  const t = obj.userData.type;
+  if (t === 'chest'){
+    // auto approach simulation: we show a small "walking" delay, then open
+    log('Игрок подходит к сундуку и открывает его...');
+    setTimeout(()=>{ openChest(obj); }, 650);
+  } else if (t === 'trader'){
+    log('Игрок подошёл к торговцу. (заглушка диалога)');
+    setTimeout(()=>{ log('Торговец: Я продаю зелья (пока нет магазина).'); }, 600);
+  } else if (t === 'goblin'){
+    // touching enemy — start battle if not in battle (but if already inBattle, nothing)
+    if (!State.inBattle){
+      State.inBattle = true;
+      showBattleUI(true);
+      log('Враг агрится — бой начался!');
+    } else {
+      log('Враг уже в бою.');
+    }
+  }
+}
+
+/* open chest logic */
+function openChest(chest){
+  if (chest.userData.opened) { log('Сундук пуст.'); return; }
+  chest.userData.opened = true;
+  // spawn loot (gold / soul stone)
+  const gold = randInt(5, 25 + State.floor*2);
+  State.player.gold += gold;
+  log(`Ты нашёл ${gold} золота и камень души.`);
+  // visual - tint chest
+  chest.material.color.setHex(0x444444);
+  // advance to next room after short pause
+  setTimeout(()=>{ nextRoom(); }, 900);
+}
+
+/* battle UI control */
+function showBattleUI(show){
+  const b = document.getElementById('battleUI');
+  b.style.display = show ? 'flex' : 'none';
+  State.inBattle = show;
+}
+
+/* attack / skill handlers */
+document.getElementById('attackBtn').addEventListener('click', ()=>{ playerAttack(false); });
+document.getElementById('skillBtn').addEventListener('click', ()=>{ playerAttack(true); });
+
+function playerAttack(isSkill){
+  if (!State.inBattle || !State.enemy) { log('Нет врага для атаки'); return; }
+  const player = State.player;
+  const enemy = State.enemy;
+  // compute hit chance
+  const baseHit = player.accuracy - (enemy.userData.evasion || 0);
+  const hitChance = clamp(baseHit, 5, 95);
+  const roll = Math.random()*100;
+  if (roll > hitChance){
+    log('Промах!');
+    // enemy may retaliate
+    enemyRetaliate();
+    return;
+  }
+  // compute damage
+  let dmg = player.strength + (isSkill ? Math.floor(player.strength*0.6) : 0);
+  // crit roll
+  if (Math.random()*100 < player.crit){
+    dmg = Math.floor(dmg*1.8);
+    log(`Крит! Нанесено ${dmg} урона`);
+  } else {
+    log(`Попадание: ${dmg} урона`);
+  }
+  enemy.userData.hp -= dmg;
+  // enemy color flash
+  enemy.material.emissive = new THREE.Color(0x440000);
+  setTimeout(()=>{ if (enemy.material) enemy.material.emissive.setHex(0x000000); }, 120);
+  if (enemy.userData.hp <= 0){
+    log('Враг повержен!');
+    // drop reward
+    const gold = randInt(8, 30 + State.floor*3);
+    State.player.gold += gold;
+    log(`Получено ${gold} золота.`);
+    // visual remove
+    roomGroup.remove(enemy);
+    State.enemy = null;
+    State.inBattle = false;
+    showBattleUI(false);
+    // move to next room with small delay
+    setTimeout(()=> nextRoom(), 900);
+    return;
+  }
+  // enemy retaliates
+  setTimeout(()=> enemyRetaliate(), 420);
+}
+
+function enemyRetaliate(){
+  if (!State.enemy) return;
+  const e = State.enemy;
+  // enemy attack roll vs player evasion
+  const hitChance = clamp(70 - State.player.evasion, 5, 95);
+  if (Math.random()*100 > hitChance){
+    log('Враг промахнулся по тебе!');
+    return;
+  }
+  const dmg = Math.max(1, randInt(2 + Math.floor(State.floor/3), 4 + Math.floor(State.floor/2)));
+  State.player.hp -= dmg;
+  log(`Ты получил ${dmg} урона. HP: ${State.player.hp}/${State.player.maxHp}`);
+  if (State.player.hp <= 0){
+    log('Ты пал... Возрождение в начале этажа. Потеря 15 золота.');
+    State.player.hp = State.player.maxHp;
+    State.player.gold = Math.max(0, State.player.gold - 15);
+    State.floor = Math.max(1, State.floor - 1);
+    State.room = 1;
+    updateHUD();
+    // rebuild room after death
+    setTimeout(()=> generateRoomContent(), 900);
+  }
+}
+
+/* proceed to next room */
+function nextRoom(){
+  State.room++;
+  if (State.room > State.roomsPerFloor){
+    State.floor++;
+    State.room = 1;
+    if (State.floor > State.maxFloor) {
+      State.floor = State.maxFloor;
+      log('Ты достиг 27-го яруса! (финал пока не реализован)');
+    } else {
+      log(`Спускаешься на ярус ${State.floor}`);
+    }
+  } else {
+    log(`Идём в комнату ${State.room}`);
+  }
+  updateHUD();
+  // spawn new content
+  generateRoomContent();
+}
+
+/* HUD update */
+function updateHUD(){
+  document.getElementById('floorInfo').innerText = `Ярус: ${State.floor} / Комната: ${State.room}`;
+}
+
+/* --------------------- main loop and rendering --------------------- */
+let mode = 'menu'; // 'menu' or 'game'
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  // render appropriate scene
+  if (mode === 'menu'){
+    // gentle camera bob
+    camera.position.y = 2.2 + Math.sin(performance.now()/1500)*0.06;
+    camera.lookAt(0,1,0);
+    renderer.render(menuScene, camera);
+  } else {
+    // small updates e.g. enemy idle bob
+    if (State.enemy && State.enemy.position){
+      State.enemy.position.y = 0.1 + Math.sin(performance.now()/600)/40;
+    }
+    // subtle ambient flicker
+    renderer.render(gameScene, camera);
+  }
+}
+
+/* transition to game mode */
+function animateGameMode(){
+  mode = 'game';
+  // small fade-in can be implemented by overlay; here immediate swap
+  // ensure camera is set for gameScene
+  camera.position.set(0,1.6,4);
+  camera.lookAt(0,1,0);
+  // set renderer clear color for game
+  renderer.setClearColor(gameScene.background);
+}
+
+/* resize handler */
+function onResize(){
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+/* --------------------- Initialize UI on load --------------------- */
+updateHUD();
+log('Прототип загружен. Нажми PLAY чтобы начать.');
+
+/* --------------------- Accessibility: allow starting game via touch outside button (mobile) */
+document.addEventListener('touchstart', function(){ /* ensures touch responsiveness on mobile */ }, {passive:true});
+
+</script>
+</body>
+</html>
